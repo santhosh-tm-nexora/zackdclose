@@ -17,7 +17,7 @@ flowchart TD
     A["Input: Topic / Script / Reference Video"] --> B["Offline Planning (--plan-only / --dry-run)"]
     B --> C["Outputs: plan.json, narration.txt, refs/, request_manifest.json"]
     C --> D{"Paid Planning Approved? (--approve-planning)"}
-    D -- "No" --> B
+    D -- "No" --> D2["Edit plan.json and stop"]
     D -- "Yes" --> E["Gemini Omni 1.2 Flash: Analysis & Direction"]
     E --> F["quality.json Gate"]
     F --> G["Draft Generation (360p, --draft --approve-spend)"]
