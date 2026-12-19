@@ -1,0 +1,12 @@
+__pycache__/
+.venv/
+.env
+runs/
+*.mp4
+
+.sdk/
+.pytest_cache/
+.qodo/
+.env.*
+!.env.example
+*.pyc
