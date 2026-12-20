@@ -328,6 +328,8 @@ class WorkflowsAThroughGTests(StrictOfflineGuardMixin, unittest.TestCase):
             "--dry-run",
             "--max-usd",
             "10",
+            "--max-planning-inr",
+            "20",
         ])
         with patch("omni.FX", D("92.295")), patch("omni.FX_DATE", "2026-12-20"):
             session = Session(folder, args, client)

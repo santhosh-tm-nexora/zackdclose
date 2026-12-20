@@ -53,24 +53,21 @@ class BudgetAndPreflightTests(StrictOfflineGuardMixin, unittest.TestCase):
         self.folder = Path(work.name)
         self.png = write_png(self.folder / "ref.png", (100, 120, 140))
 
-    def test_default_planning_cap_stays_inr_20_and_preflight_blocks_before_partial_spend(self) -> None:
-        self.assertEqual(PLANNING_INR, D("20"))
+    def test_default_planning_cap_and_preflight_blocks_before_partial_spend(self) -> None:
+        self.assertEqual(PLANNING_INR, D("60"))
         args = _make_args(max_planning_inr=None, max_usd=D("10"))
-        self.assertEqual(effective_planning_inr(args), D("20"))
+        self.assertEqual(effective_planning_inr(args), D("60"))
 
-        # 2-batch 11-take planning sequence exceeds INR 20 at FX=92.295
+        # 6-batch planning sequence exceeds default INR 60 at FX=92.295
         stages = [
-            ("analysis_b1", 4000, 6),
-            ("direction_b1", 10000, 6),
-            ("verification_b1", 12000, 6),
-            ("analysis_b2", 3500, 5),
-            ("direction_b2", 9000, 5),
-            ("verification_b2", 10000, 5),
+            (f"{name}_b{b}", 10000, 6)
+            for b in range(1, 6)
+            for name in ("analysis", "direction", "verification")
         ]
         client = Mock()
         with patch("omni.FX", D("92.295")), patch("omni.FX_DATE", "2026-12-20"):
             session = Session(self.folder, args, client)
-            with self.assertRaisesRegex(ValueError, r"Pre-flight INR 20.*--max-planning-inr"):
+            with self.assertRaisesRegex(ValueError, r"Pre-flight INR 60.*--max-planning-inr"):
                 session.preflight_planning_cap(stages)
             # Zero partial spend, zero requests submitted, zero ledger rows
             client.interactions.create.assert_not_called()
@@ -80,30 +77,27 @@ class BudgetAndPreflightTests(StrictOfflineGuardMixin, unittest.TestCase):
 
     def test_explicit_max_planning_inr_override_allows_preflight_and_rejects_invalid_values(self) -> None:
         stages = [
-            ("analysis_b1", 4000, 6),
-            ("direction_b1", 10000, 6),
-            ("verification_b1", 12000, 6),
-            ("analysis_b2", 3500, 5),
-            ("direction_b2", 9000, 5),
-            ("verification_b2", 10000, 5),
+            (f"{name}_b{b}", 10000, 6)
+            for b in range(1, 6)
+            for name in ("analysis", "direction", "verification")
         ]
         for bad_cap in (0, -10, "abc", "NaN", True):
             with self.assertRaises(ValueError):
                 effective_planning_inr(_make_args(max_planning_inr=bad_cap))
 
-        args = _make_args(max_planning_inr=D("35"), max_usd=D("10"))
+        args = _make_args(max_planning_inr=D("120"), max_usd=D("10"))
         with patch("omni.FX", D("92.295")), patch("omni.FX_DATE", "2026-12-20"):
             session = Session(self.folder, args, Mock())
             report = session.preflight_planning_cap(stages)
             self.assertTrue(report["ok"])
             self.assertTrue(report["exceeds_default_cap"])
-            self.assertEqual(report["default_cap_inr"], "20")
-            self.assertEqual(report["configured_cap_inr"], "35")
-            self.assertGreater(D(report["projected_planning_inr"]), D("20"))
-            self.assertLessEqual(D(report["projected_planning_inr"]), D("35"))
+            self.assertEqual(report["default_cap_inr"], "60")
+            self.assertEqual(report["configured_cap_inr"], "120")
+            self.assertGreater(D(report["projected_planning_inr"]), D("60"))
+            self.assertLessEqual(D(report["projected_planning_inr"]), D("120"))
 
             # Still blocks if --max-usd is below projected USD even when INR cap is raised
-            tight_usd = Session(self.folder, _make_args(max_planning_inr=D("100"), max_usd=D("0.05")), Mock())
+            tight_usd = Session(self.folder, _make_args(max_planning_inr=D("120"), max_usd=D("0.05")), Mock())
             with self.assertRaisesRegex(ValueError, r"--max-usd"):
                 tight_usd.preflight_planning_cap(stages)
 
@@ -144,8 +138,8 @@ class BudgetAndPreflightTests(StrictOfflineGuardMixin, unittest.TestCase):
         self.assertEqual(report["timeline_summary"]["take_count"], 11)
         self.assertEqual(report["timeline_summary"]["generated_seconds"], 44)
         self.assertEqual(report["timeline_summary"]["video_ref_clips"], 0)
-        self.assertTrue(report["planning"]["exceeds_default_cap"])
-        self.assertIn("--max-planning-inr", report["planning"]["warning"])
+        self.assertFalse(report["planning"]["exceeds_default_cap"])
+        self.assertIsNone(report["planning"]["warning"])
         self.assertIn("pilot_budget", report)
         self.assertEqual(report["pilot_budget"]["take_ids"], ["shot_001", "shot_002"])
         self.assertEqual(report["pilot_budget"]["generated_seconds"], 8)

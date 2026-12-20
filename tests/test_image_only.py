@@ -451,7 +451,7 @@ class DirectionBatchingAndPromptTests(OfflineGuardMixin, unittest.TestCase):
                 folder / "cost_log.json",
                 [{"stage": "analysis_b1", "key": "prior", "status": "done", "fx": "92", "reserve_usd": "0.21"}],
             )
-            args = parser().parse_args(["--resume", "batchcap", "--approve-planning", "--max-usd", "10"])
+            args = parser().parse_args(["--resume", "batchcap", "--approve-planning", "--max-usd", "10", "--max-planning-inr", "20"])
             client = Mock()
             with self.assertRaisesRegex(ValueError, "INR 20"):
                 Session(folder, args, client).call("direction_b2", "prompt", [], folder / "resp.json")
