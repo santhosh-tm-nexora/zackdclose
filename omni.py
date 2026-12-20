@@ -752,16 +752,137 @@ def build_budget_report(
     return report
 
 
+class _WaveSpeedOutputVideo:
+    def __init__(self, data: str):
+        self.data = data
+
+
+class _WaveSpeedResponse:
+    def __init__(self, task_id: str, status: str, output_video_b64: str | None = None,
+                 output_text: str | None = None, usage=None):
+        self.id = task_id
+        self.status = status
+        self.output_video = _WaveSpeedOutputVideo(output_video_b64) if output_video_b64 else None
+        self.output_text = output_text
+        self.usage = usage
+
+
+class _WaveSpeedInteractions:
+    BASE_URL = "https://api.wavespeed.ai/api/v3"
+
+    def __init__(self, api_key: str):
+        self._api_key = api_key
+
+    def _request_json(self, method: str, url: str, payload: dict | None = None) -> dict:
+        import urllib.request
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def create(self, **body) -> _WaveSpeedResponse:
+        fmt = body.get("response_format") or {}
+        if fmt.get("type") != "video":
+            raise ValueError(
+                "WaveSpeed only supports video generation; set GEMINI_API_KEY for text/JSON planning "
+                "or use offline Stage E prompts."
+            )
+        prompt_parts = []
+        image_uris = []
+        for item in body.get("input") or []:
+            if item.get("type") == "text":
+                prompt_parts.append(item.get("text", ""))
+            elif item.get("type") == "image":
+                mime = item.get("mime_type") or "image/png"
+                image_uris.append(f"data:{mime};base64,{item['data']}")
+        prompt = "\n".join(p for p in prompt_parts if p).strip()
+        duration_str = str(fmt.get("duration") or "3s").rstrip("s")
+        duration = int(duration_str)
+        resolution = fmt.get("resolution") or "360p"
+        aspect_ratio = fmt.get("aspect_ratio") or "9:16"
+        task = ((body.get("generation_config") or {}).get("video_config") or {}).get("task", "")
+
+        if task == "image_to_video" or (len(image_uris) == 2 and duration <= 10 and not task):
+            endpoint = f"{self.BASE_URL}/google/gemini-omni-1.2-flash/image-to-video"
+            payload = {
+                "prompt": prompt,
+                "image": image_uris[0],
+                "duration": duration,
+                "resolution": resolution,
+                "aspect_ratio": aspect_ratio,
+            }
+            if len(image_uris) == 2:
+                payload["last_image"] = image_uris[1]
+        elif image_uris:
+            endpoint = f"{self.BASE_URL}/google/gemini-omni-1.2-flash/reference-to-video"
+            payload = {
+                "prompt": prompt,
+                "images": image_uris,
+                "duration": duration,
+                "resolution": resolution,
+                "aspect_ratio": aspect_ratio,
+            }
+        else:
+            endpoint = f"{self.BASE_URL}/google/gemini-omni-1.2-flash/text-to-video"
+            payload = {
+                "prompt": prompt,
+                "duration": duration,
+                "resolution": resolution,
+                "aspect_ratio": aspect_ratio,
+            }
+
+        res = self._request_json("POST", endpoint, payload)
+        data = res.get("data") or {}
+        task_id = data.get("id")
+        if not task_id:
+            raise ValueError(f"WaveSpeed returned no task ID: {res}")
+        return _WaveSpeedResponse(task_id=task_id, status="in_progress")
+
+    def get(self, task_id: str) -> _WaveSpeedResponse:
+        import urllib.request
+        url = f"{self.BASE_URL}/predictions/{task_id}/result"
+        res = self._request_json("GET", url)
+        data = res.get("data") or {}
+        raw_status = str(data.get("status") or "").lower()
+        if raw_status in ("created", "processing", "queued", "in_progress", "pending"):
+            return _WaveSpeedResponse(task_id=task_id, status="in_progress")
+        if raw_status == "completed":
+            outputs = data.get("outputs") or []
+            if not outputs:
+                raise ValueError(f"WaveSpeed completed without outputs: {res}")
+            req = urllib.request.Request(outputs[0], method="GET")
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                video_b64 = base64.b64encode(resp.read()).decode("ascii")
+            return _WaveSpeedResponse(task_id=task_id, status="completed", output_video_b64=video_b64)
+        return _WaveSpeedResponse(task_id=task_id, status="failed")
+
+
+class WaveSpeedClient:
+    def __init__(self, api_key: str):
+        self.interactions = _WaveSpeedInteractions(api_key)
+
+
 def create_client():
-    if not os.getenv("GEMINI_API_KEY"):
-        raise ValueError("Set GEMINI_API_KEY for live use.")
+    provider = (os.getenv("OMNI_PROVIDER") or "").strip().lower()
+    ws_key = os.getenv("WAVESPEED_API_KEY")
+    gem_key = os.getenv("GEMINI_API_KEY")
+    if provider == "wavespeed" or (ws_key and provider != "google"):
+        if not ws_key:
+            raise ValueError("Set WAVESPEED_API_KEY for WaveSpeed live use.")
+        return WaveSpeedClient(ws_key)
+    if not gem_key:
+        raise ValueError("Set GEMINI_API_KEY (or WAVESPEED_API_KEY) for live use.")
     sdk_dir = ROOT / ".sdk"
     if sdk_dir.is_dir():
         sdk_str = str(sdk_dir)
         if sdk_str not in sys.path:
             sys.path.insert(0, sdk_str)
     from google import genai
-    return genai.Client(api_key=os.environ["GEMINI_API_KEY"], vertexai=False,
+    return genai.Client(api_key=gem_key, vertexai=False,
                         http_options={"retry_options": {"attempts": 1}})
 
 
@@ -1066,6 +1187,7 @@ class Session:
                 token_basis=TOKEN_BASIS_ESTIMATED,
                 settings=fmt,
                 model=MODEL,
+                provider="wavespeed" if isinstance(self.client, WaveSpeedClient) else "google",
                 cap=str(max_usd),
                 fx=str(fx),
                 fx_date=fx_date,

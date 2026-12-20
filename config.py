@@ -9,8 +9,8 @@ env = ROOT / ".env"
 if env.exists():
     for row in env.read_text(encoding="utf-8-sig").splitlines():
         key, sep, value = row.partition("=")
-        if sep and key.strip() in {"GEMINI_API_KEY", "FFMPEG_PATH", "FFPROBE_PATH", "USD_INR",
-                                  "FX_DATE", "MAX_RUN_USD"}:
+        if sep and key.strip() in {"GEMINI_API_KEY", "WAVESPEED_API_KEY", "OMNI_PROVIDER",
+                                  "FFMPEG_PATH", "FFPROBE_PATH", "USD_INR", "FX_DATE", "MAX_RUN_USD"}:
             os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
 
 
