@@ -1,11 +1,14 @@
 """Local media analysis, captioning, and assembly."""
 
 import json
+import math
 import re
 import subprocess
 from fractions import Fraction
 from pathlib import Path
 from config import FFMPEG, FFPROBE
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 def run(tool, *args, cwd=None):
@@ -20,21 +23,92 @@ def run(tool, *args, cwd=None):
         raise ValueError(f"Install {tool} and put it on PATH.") from error
 
 
+def _parse_fps(video: dict) -> str:
+    """Parse video frame rate safely, falling back from avg_frame_rate to r_frame_rate."""
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        raw = str(video.get(key) or "").strip()
+        if not raw or raw in {"0/0", "0", "N/A"}:
+            continue
+        try:
+            frac = Fraction(raw)
+        except (ValueError, ZeroDivisionError):
+            continue
+        if frac > 0:
+            return str(frac)
+    raise ValueError("Video stream has invalid or zero frame rate.")
+
+
+def _parse_duration(video: dict, fmt: dict) -> float:
+    for raw in (video.get("duration"), fmt.get("duration")):
+        if raw is None or str(raw).strip() in {"", "N/A"}:
+            continue
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(val) and val > 0:
+            return val
+    raise ValueError("Media file has invalid or missing duration.")
+
+
 def probe(path):
     result = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path))
-    video = next((stream for stream in result["streams"] if stream["codec_type"] == "video"), None)
+    video = next((stream for stream in result.get("streams", []) if stream.get("codec_type") == "video"), None)
     if video is None:
         raise ValueError(f"No video stream in {path}")
     return {
-        "seconds": float(video.get("duration") or result["format"]["duration"]),
-        "width": video["width"],
-        "height": video["height"],
-        "fps": str(Fraction(video["avg_frame_rate"])),
-        "audio": any(stream["codec_type"] == "audio" for stream in result["streams"]),
+        "seconds": _parse_duration(video, result.get("format", {})),
+        "width": int(video["width"]),
+        "height": int(video["height"]),
+        "fps": _parse_fps(video),
+        "audio": any(stream.get("codec_type") == "audio" for stream in result.get("streams", [])),
+    }
+
+
+def probe_detailed(path) -> dict:
+    """Return full FFprobe metadata plus normalized summary for source_probe.json."""
+    resolved = Path(path).resolve()
+    result = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", resolved))
+    streams = result.get("streams", [])
+    fmt = result.get("format", {})
+    video = next((stream for stream in streams if stream.get("codec_type") == "video"), None)
+    if video is None:
+        raise ValueError(f"No video stream in {resolved}")
+    audio = next((stream for stream in streams if stream.get("codec_type") == "audio"), None)
+    basic = {
+        "seconds": _parse_duration(video, fmt),
+        "width": int(video["width"]),
+        "height": int(video["height"]),
+        "fps": _parse_fps(video),
+        "audio": audio is not None,
+    }
+    nb_frames_raw = video.get("nb_frames")
+    nb_frames = int(nb_frames_raw) if str(nb_frames_raw or "").isdigit() else None
+    summary = {
+        "codec_name": video.get("codec_name"),
+        "pix_fmt": video.get("pix_fmt"),
+        "r_frame_rate": video.get("r_frame_rate"),
+        "avg_frame_rate": video.get("avg_frame_rate"),
+        "time_base": video.get("time_base"),
+        "nb_frames": nb_frames,
+        "video_start_time": float(video["start_time"]) if video.get("start_time") not in (None, "", "N/A") else 0.0,
+        "container_start_time": float(fmt["start_time"]) if fmt.get("start_time") not in (None, "", "N/A") else 0.0,
+        "file_size_bytes": int(fmt["size"]) if str(fmt.get("size") or "").isdigit() else resolved.stat().st_size,
+        "audio_codec": audio.get("codec_name") if audio else None,
+        "audio_sample_rate": int(audio["sample_rate"]) if audio and str(audio.get("sample_rate") or "").isdigit() else None,
+        "audio_channels": int(audio["channels"]) if audio and audio.get("channels") is not None else None,
+    }
+    return {
+        "source": str(resolved),
+        "probe": basic,
+        "summary": summary,
+        "ffprobe": result,
     }
 
 
 def cuts(path, duration):
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError("Duration must be finite and positive for cut detection.")
     # Showinfo writes timestamps to stderr. Frames near each other count as one cut.
     result = subprocess.run(
         [FFMPEG, "-hide_banner", "-i", str(path), "-an", "-vf",
@@ -51,13 +125,22 @@ def cuts(path, duration):
     return [*points, duration]
 
 
-def extract_frame(path, second, output):
+def extract_frame(path, second, output, max_width: int | None = 540):
+    output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
+    second = max(0.0, float(second))
+    vf_args = (
+        ["-vf", f"scale={int(max_width)}:-2:force_original_aspect_ratio=decrease"]
+        if max_width is not None else []
+    )
     run("ffmpeg", "-v", "error", "-y", "-ss", f"{second:.6f}", "-i", path,
-        "-frames:v", 1, "-vf", "scale=540:-2:force_original_aspect_ratio=decrease",
-        "-threads", 1, output)
+        "-frames:v", 1, *vf_args, "-threads", 1, output)
     if not output.is_file() or not output.stat().st_size:
         raise ValueError(f"No source frame at {second:.3f}s in {path}")
+    if output.suffix.lower() == ".png":
+        with output.open("rb") as handle:
+            if handle.read(len(PNG_SIGNATURE)) != PNG_SIGNATURE:
+                raise ValueError(f"Extracted frame is not a valid PNG: {output}")
 
 
 def scale_and_pad(width, height):

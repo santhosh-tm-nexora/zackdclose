@@ -1,7 +1,9 @@
 """Build inspectable shot plans without a provider connection."""
 
+import hashlib
 import json
 import math
+from pathlib import Path
 import re
 from fractions import Fraction
 
@@ -28,13 +30,173 @@ EXPORT = {"width": 1080, "height": 1920, "fps": 30}
 
 
 def write_json(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + ".tmp")
     temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     temp.replace(path)
 
 
 def read_json(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def _text_sha256(text: str) -> str:
+    return hashlib.sha256(text.replace("\r\n", "\n").strip().encode("utf-8")).hexdigest()
+
+
+def parse_pilot_spec(spec: str, valid_ids: list[str]) -> list[str]:
+    """Parse --pilot into ordered, validated take IDs.
+
+    Accepts:
+      - Single take ID: 'shot_001'
+      - Comma-separated list: 'shot_001,shot_002'
+      - Inclusive range: 'shot_001-shot_002' or 'shot_001..shot_002'
+    """
+    if not spec or not spec.strip():
+        raise ValueError("Pilot specification cannot be empty.")
+    index_map = {tid: idx for idx, tid in enumerate(valid_ids)}
+    selected: list[str] = []
+    seen: set[str] = set()
+    for raw_token in spec.split(","):
+        token = raw_token.strip()
+        if not token:
+            raise ValueError(f"Invalid empty entry in --pilot specification: {spec!r}")
+        if ".." in token or "-" in token:
+            sep = ".." if ".." in token else "-"
+            parts = [p.strip() for p in token.split(sep)]
+            if len(parts) != 2 or not parts[0] or not parts[1]:
+                raise ValueError(f"Invalid pilot range {token!r}. Use shot_001-shot_002 or shot_001..shot_002.")
+            start_id, end_id = parts
+            if start_id not in index_map or end_id not in index_map:
+                raise ValueError(f"Unknown pilot take in range {token!r}.")
+            lo, hi = index_map[start_id], index_map[end_id]
+            if lo > hi:
+                raise ValueError(f"Reversed pilot range {token!r}.")
+            for tid in valid_ids[lo : hi + 1]:
+                if tid in seen:
+                    raise ValueError(f"Duplicate pilot take: {tid}")
+                seen.add(tid)
+                selected.append(tid)
+        else:
+            if token not in index_map:
+                raise ValueError(f"Unknown pilot take: {token}")
+            if token in seen:
+                raise ValueError(f"Duplicate pilot take: {token}")
+            seen.add(token)
+            selected.append(token)
+    if not selected:
+        raise ValueError("No pilot takes selected.")
+    # Preserve canonical timeline order
+    selected.sort(key=lambda tid: index_map[tid])
+    return selected
+
+
+def has_consecutive_approved_pilot(takes: list[dict], state: dict, min_consecutive: int = 2) -> list[str]:
+    """Return the first consecutive run of >= min_consecutive approved non-stale pilot takes."""
+    if min_consecutive < 1:
+        raise ValueError("min_consecutive must be >= 1.")
+    run: list[str] = []
+    for take in takes:
+        tid = take["id"]
+        row = state.get(tid) or {}
+        is_approved_draft = bool(row.get("approved") and not row.get("stale") and row.get("draft") and row.get("draft_hash"))
+        is_approved_final = bool(row.get("accepted") and not row.get("stale") and row.get("final") and row.get("final_hash"))
+        if is_approved_draft or is_approved_final:
+            run.append(tid)
+            if len(run) >= min_consecutive:
+                return list(run)
+        else:
+            run = []
+    return []
+
+
+def write_take_prompts(plan: dict, folder: Path) -> dict[str, str]:
+    """Write prompts/{take_id}.txt for every take in plan and update prompts/.sync.json."""
+    folder = Path(folder)
+    prompt_dir = folder / "prompts"
+    prompt_dir.mkdir(parents=True, exist_ok=True)
+    hashes: dict[str, str] = {}
+    for take in plan.get("takes") or []:
+        tid = take["id"]
+        text = str(take.get("prompt") or "").replace("\r\n", "\n").strip()
+        target = prompt_dir / f"{tid}.txt"
+        target.write_text(text + "\n", encoding="utf-8")
+        hashes[tid] = _text_sha256(text)
+    write_json(prompt_dir / ".sync.json", hashes)
+    return hashes
+
+
+def sync_take_prompts(plan: dict, folder: Path) -> dict:
+    """Reconcile edits between prompts/{take_id}.txt and plan['takes'][i]['prompt'].
+
+    Uses prompts/.sync.json so:
+      - Editing prompts/shot_XXX.txt updates plan['takes'][i]['prompt'] (and returns it in changed_from_files).
+      - Editing plan.json directly updates prompts/shot_XXX.txt (without clobbering plan.json!).
+      - Editing BOTH to different text raises ValueError.
+      - Never mutates plan.json keys other than take['prompt'] so quality.json signatures remain exact.
+    """
+    folder = Path(folder)
+    prompt_dir = folder / "prompts"
+    sync_path = prompt_dir / ".sync.json"
+    prior_sync = read_json(sync_path) if sync_path.is_file() else {}
+    if not isinstance(prior_sync, dict):
+        prior_sync = {}
+
+    changed_from_files: list[str] = []
+    changed_from_plan: list[str] = []
+    hashes: dict[str, str] = {}
+
+    prompt_dir.mkdir(parents=True, exist_ok=True)
+    for take in plan.get("takes") or []:
+        tid = take["id"]
+        plan_text = str(take.get("prompt") or "").replace("\r\n", "\n").strip()
+        plan_hash = _text_sha256(plan_text)
+        file_path = prompt_dir / f"{tid}.txt"
+        last_hash = prior_sync.get(tid)
+
+        if not file_path.is_file():
+            file_path.write_text(plan_text + "\n", encoding="utf-8")
+            hashes[tid] = plan_hash
+            continue
+
+        file_text = file_path.read_text(encoding="utf-8-sig").replace("\r\n", "\n").strip()
+        file_hash = _text_sha256(file_text)
+
+        if file_hash == plan_hash:
+            hashes[tid] = plan_hash
+            continue
+
+        if last_hash is None:
+            # No prior sync baseline (e.g. existing run where user edited prompts/shot_XXX.txt):
+            # prefer the editable prompt file as authoritative.
+            if not file_text:
+                raise ValueError(f"Edited prompt file prompts/{tid}.txt cannot be empty.")
+            take["prompt"] = file_text
+            changed_from_files.append(tid)
+            hashes[tid] = file_hash
+        elif plan_hash == last_hash and file_hash != last_hash:
+            if not file_text:
+                raise ValueError(f"Edited prompt file prompts/{tid}.txt cannot be empty.")
+            take["prompt"] = file_text
+            changed_from_files.append(tid)
+            hashes[tid] = file_hash
+        elif file_hash == last_hash and plan_hash != last_hash:
+            file_path.write_text(plan_text + "\n", encoding="utf-8")
+            changed_from_plan.append(tid)
+            hashes[tid] = plan_hash
+        else:
+            raise ValueError(
+                f"Conflicting prompt edits in plan.json and prompts/{tid}.txt. "
+                "Reconcile one source of truth before resuming."
+            )
+
+    write_json(sync_path, hashes)
+    return {
+        "changed_from_files": changed_from_files,
+        "changed_from_plan": changed_from_plan,
+        "prompt_hashes": hashes,
+    }
 
 
 def draft_text(topic, facts):

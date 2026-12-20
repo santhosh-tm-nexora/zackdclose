@@ -34,6 +34,16 @@ class FixesTests(unittest.TestCase):
         self.assertEqual(rows[0]["error"], "RateLimitError")
 
         self.assertEqual(session.committed(), 0)
+        self.client.interactions.create.side_effect = None
+        self.client.interactions.create.return_value = Mock(id="accepted", status="completed", usage=None)
+        self.client.interactions.create.return_value.output_text = "accepted"
+        self.client.interactions.create.return_value.output_video.data = "YWJj"
+        from unittest.mock import patch
+        with patch("omni.probe"):
+            for _ in range(2):
+                resumed = Session(self.folder, self.args, self.client)
+                self.assertEqual(resumed.call("draft", "sample", [], self.folder / "out.mp4", "360p", 3), "accepted")
+        self.assertEqual(self.client.interactions.create.call_count, 2)
 
     def test_client_timeout_stays_ambiguous(self):
         error = type("ClientError", (Exception,), {"code": 408})()

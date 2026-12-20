@@ -1,81 +1,152 @@
 # ZackDClose
 
-## Required planning review
+A lightweight, budget-gated 3D CGI explainer video pipeline powered exclusively by **`gemini-omni-1.2-flash`** plus local Python, OpenCV, Pillow, FFmpeg, and FFprobe.
 
-Both modes start with a provisional offline plan. Generation requires a saved quality report covering the exact prompts, timeline and visual assets. A paid planning run performs scene analysis, timed direction for each beat and independent verification. Topic authoring shares the same ₹20 per-run planning allowance. The separate USD run ceiling still applies. Set a positive USD_INR and dated FX_DATE before live planning. The ledger counts reported token cost or the outstanding reservation at the exchange rate recorded for each call. The cap limits submissions using estimated input bounds and requested output limits. Provider billing may differ. Optional post-generation QA and video use the separate run budget.
+No other AI models, motion-reference `.mp4` clips (in primary `--image-only` mode), video-to-video editing, Blender, databases, or external orchestration services are used.
 
-After offline planning, the following **paid** example authorizes planning on an existing reference run and stops before video generation. Omit the upload flag for text-only original plans.
+---
+
+## Core Documentation
+
+- [ARCHITECTURE.md](file:///D:/zackdclose/ARCHITECTURE.md) — system architecture, Mermaid workflow diagrams, module contracts, and confirmed vs unconfirmed evidence boundaries
+- [IMAGE_ONLY_WORKFLOW.md](file:///D:/zackdclose/IMAGE_ONLY_WORKFLOW.md) — image-only reference methodology, sampling & take-strategy studies, and baseline reference run
+- [REVERSE_ENGINEERING_REPORT.md](file:///D:/zackdclose/REVERSE_ENGINEERING_REPORT.md) — quantitative offline forensic analysis of the tornado reference vs recreated outputs
+- [AUDIT_REPORT.md](file:///D:/zackdclose/AUDIT_REPORT.md) — prior verification and audit log
+
+---
+
+## Seven Production Workflows (A–G)
+
+All paid stages are gated behind explicit CLI authorization flags (`--approve-planning`, `--allow-reference-upload`, `--approve-spend`, `--fresh-render`, `--direct-final`, `--max-usd`, and optional `--max-planning-inr`). Default behavior (`--plan-only` / `--dry-run`) performs **zero paid API calls and zero uploads**.
+
+### Workflow A: Offline Analysis (Zero Spend, Zero Uploads)
+
+Decodes the reference video locally, extracts clean PNG collections (`analysis/`, `refs/`, `refs/continuity/`, `qa/`), runs 2D optical-flow & cut/beat detection, compares sampling and take strategies, builds editable `prompts/shot_XXX.txt`, deterministic local overlays/captions, evaluation plan, pilot plan, Decimal `budget_report.json`, and validated image-only `request_manifest.json`:
 
 ```powershell
-python pipeline.py --resume local36 --approve-planning --allow-reference-upload --dry-run --max-usd 1
+# Full offline image-only analysis (zero spend, zero .mp4 refs)
+python pipeline.py --run-id sniper-production-v2 --ref-video "D:\3d\The Longest Sniper Shot Ever.mp4" --image-only --plan-only
+
+# Optional: choose a specific take strategy
+python pipeline.py --run-id my-run --ref-video "D:\input\ref.mp4" --image-only --strategy re_tornado_informed --plan-only
+
+# Re-validate after editing prompts/shot_XXX.txt locally
+python pipeline.py --resume sniper-production-v2 --image-only --dry-run
 ```
 
-Inspect analysis.json, direction.json, verification.json and quality.json. Reference analysis uses ordered frame sheets. Unresolved issues, missing beat directions, placeholder descriptions or changes after verification prevent video generation. Use a fresh run for revised source cuts or scripts. Previous offline runs remain provisional until verified. A dry run without planning approval remains local.
+### Editable Prompts & Automatic Approval Invalidation
 
-From PowerShell, work in D:\zackdclose with Python 3.11+ and FFmpeg including libx264, AAC and subtitles. The new CLI uses Gemini Omni 1.2 Flash for all model calls. It keeps source cuts separate from generated takes and uses a 24 fps portrait edit timeline.
+Every run writes `prompts/shot_001.txt` .. `prompts/shot_NNN.txt` synchronized with `plan.json` via `prompts/.sync.json`:
+- Edit any `prompts/shot_XXX.txt` directly and re-run `--resume NAME --dry-run` (or any live stage).
+- Edited prompt text flows automatically into `plan.json`, `request_manifest.json`, and actual `gemini-omni-1.2-flash` submission payloads.
+- Any edit to `prompts/shot_XXX.txt` or `plan.json` automatically invalidates `quality.json` (forcing re-verification via `--approve-planning`) and marks affected clips in `state.json` as `stale=True` (`approved=False`, `accepted=False`).
+- Conflicting edits to both `prompts/shot_XXX.txt` and `plan.json` are detected and blocked with an actionable error.
 
-## Offline checks
+### Workflow B: Paid Multimodal Planning
+
+Executes batched (`<= 6` contact sheets per call) Omni multimodal analysis, continuity lock extraction, timed direction, and independent verification, producing `quality.json`:
+
+```powershell
+# Default INR 20 planning cap (preflight checks ALL batches BEFORE Batch 1 submits)
+python pipeline.py --resume sniper-production-v2 --image-only --approve-planning --allow-reference-upload --dry-run --max-usd 1
+
+# If multi-batch planning exceeds default INR 20, preflight blocks with zero spend until explicitly authorized:
+python pipeline.py --resume sniper-production-v2 --image-only --approve-planning --allow-reference-upload --dry-run --max-usd 1 --max-planning-inr 35
+```
+
+- `PLANNING_INR = 20` remains the strict default cap and is **never** silently raised.
+- Preflight validation sums conservative reservations across **all** planning batches before submitting Batch 1 so partial spend never occurs on a cap overflow.
+
+### Workflow C: Consecutive 2-Take Pilot Generation
+
+Validate identity, motion, camera pacing, narrator voice, and join continuity across 2 consecutive takes before committing full-video spend (`--pilot` accepts a single ID, comma list `shot_001,shot_002`, or range `shot_001-shot_002` / `shot_001..shot_002`):
+
+```powershell
+python pipeline.py --resume sniper-production-v2 --image-only --draft --pilot shot_001,shot_002 --allow-reference-upload --approve-spend --max-usd 2
+python pipeline.py --resume sniper-production-v2 --review "APPROVE shot_001"
+python pipeline.py --resume sniper-production-v2 --review "APPROVE shot_002"
+```
+
+### Workflow D: Full 360p Draft Generation & Review
+
+Generate remaining 360p drafts, inspect `review/` sheets with audio, apply at most 1 correction per take (`REGEN` in `--image-only` mode; `EDIT` or `REGEN` in legacy mode), and approve each take:
+
+```powershell
+python pipeline.py --resume sniper-production-v2 --image-only --draft --allow-reference-upload --approve-spend --max-usd 8
+python pipeline.py --resume sniper-production-v2 --review "REGEN shot_003" --image-only --allow-reference-upload --approve-spend --max-usd 8
+python pipeline.py --resume sniper-production-v2 --review "APPROVE shot_003"
+```
+
+*(Note: `--image-only` forbids `EDIT` because `EDIT` uses `previous_interaction_id`; instead edit `prompts/shot_XXX.txt` and run `REGEN`.)*
+
+### Workflow E: Approved 720p / 1080p Final Generation
+
+Render fresh 720p (or `--res 1080p`) finals for approved drafts without degrading crisp boundary PNGs or scrambling `"Image N"` prompt bindings:
+
+```powershell
+python pipeline.py --resume sniper-production-v2 --image-only --final --pilot shot_001,shot_002 --res 720p --fresh-render --allow-reference-upload --approve-spend --max-usd 8
+python pipeline.py --resume sniper-production-v2 --approve-final shot_001
+python pipeline.py --resume sniper-production-v2 --approve-final shot_002
+python pipeline.py --resume sniper-production-v2 --image-only --final --res 720p --fresh-render --allow-reference-upload --approve-spend --max-usd 8
+```
+
+### Workflow F: Authorized Direct 720p After Successful Pilot
+
+After at least **2 consecutive pilot takes** pass review and approval (plus a valid `quality.json`), skip 360p drafts on remaining takes with explicit `--direct-final --fresh-render --approve-spend`:
+
+```powershell
+python pipeline.py --resume sniper-production-v2 --image-only --final --direct-final --res 720p --fresh-render --allow-reference-upload --approve-spend --max-usd 8
+# Every direct-final take still requires individual --approve-final shot_XXX before assembly
+```
+
+### Workflow G: Final Production (Assembly, Overlays, Captions, Loudnorm, Evaluation, Export)
+
+Assembles approved 24 fps finals, extracts `native.mka`, applies deterministic Pillow RGBA overlays (`--overlays`), burns SRT/ASS captions (`--captions`), runs 2-pass EBU R128 `-14 LUFS` normalization (`--loudnorm`), verifies streams & audio anomalies (`ffprobe.json`, `review.json`, `comparison.mp4`), and executes offline multi-metric reference evaluation (`evaluation_report.json`):
+
+```powershell
+python pipeline.py --resume sniper-production-v2 --assemble --res 720p --loudnorm --overlays overlay_plan.json --captions review\captions.ass
+
+# Run standalone offline reference evaluation on an assembled export
+python pipeline.py --resume sniper-production-v2 --evaluate
+```
+
+---
+
+## Image-Only Guardrails (`--image-only`)
+
+`--image-only` enforces across `pipeline.py`, `omni.py`, `timeline.py`, and `direction.py`:
+- Zero `.mp4` / `.mov` / `.webm` / `.mkv` / video input items and zero standalone audio input items.
+- Valid PNG headers (`\x89PNG\r\n\x1a\n`) and `mime_type == "image/png"` on every reference asset.
+- Strict model lock (`gemini-omni-1.2-flash`), zero silent model substitution.
+- `<= 6` reference PNGs per request (`== 2` PNGs and `3–10s` for `boundary`; `3–15s` otherwise).
+- Blocks `--motion`, `--extend`, `EDIT`, and `previous_interaction_id` before any ledger write or submission.
+- Blocks `"No dialogue"` contradictions on narrated takes.
+
+---
+
+## Offline Verification & Tests
 
 ```powershell
 Set-Location D:\zackdclose
 python -m unittest discover -s tests -v -b
+python -m pytest -q tests
 python tests/demo_offline.py
 python pipeline.py --run-id local30 --topic "why a siphon works" --plan-only
-python pipeline.py --run-id local36 --ref-video runs\reference-fixture\source.mp4 --motion --dry-run
-python pipeline.py --resume local36 --dry-run
+python pipeline.py --run-id local36 --ref-video runs\reference-fixture\source.mp4 --image-only --plan-only
 ```
 
-The demo writes synthetic clips with a tone to runs\original-fixture and runs\reference-fixture. It uses its own test fixtures to exercise assembly, including comparison.mp4. Use dedicated run names. Planning saves plan.json, narration.txt, refs and request_manifest.json. Offline direction is provisional. Edit the prompt in each take in plan.json and repeat the dry run before approving. Replan from an edited script in a new run to update narration timing.
+---
 
-Use --script file.txt to preserve narration, --facts file.txt for local facts, --visual-brief "..." for appearance, --anchor image.png for a recurring subject and --sfx-only for effects without dialogue or music. For a reference use --ref-video file.mp4 with optional --duration 30, --motion or --boundary-frames. Override scene detection with --cuts cuts.json containing a sorted JSON array of seconds starting at zero and ending at the source duration. The detector estimates hard cuts. Source frame indices use average fps and are approximate on variable-rate footage. Inspect fast cuts, transitions, source captions and clean reference images before upload. The planner groups adjacent beats and reports padding. Generation timing and visual similarity need review.
-
-## Live setup
+## Live Setup & Spending Safety
 
 ```powershell
 python -m pip install -r requirements-live.txt
 Copy-Item .env.example .env -Confirm
 ```
 
-Use the copy command only for a new configuration. Set GEMINI_API_KEY privately in .env or the environment. Set USD_INR and FX_DATE to a dated exchange rate. The CLI reads MAX_RUN_USD or --max-usd. Examples below use USD 8 as an illustrative ceiling. All live operations can incur charges. Approval flags apply to the commands where supplied. --allow-reference-upload permits sending the selected media including source frames and generated frames to Google. The SDK uses stored interactions for follow-up edits.
+Set `GEMINI_API_KEY` privately in `.env` or environment, plus positive `USD_INR` and dated `FX_DATE`.
+- **Pricing (`gemini-omni-1.2-flash`, Paid Tier):** Input `$1.50 / 1M`, Text output (incl. thoughts) `$9.00 / 1M`, Video output (with native audio) `$12.00 / 1M`; 24 fps video rates `360p = 1,931`, `720p = 5,792`, `1080p = 8,688`, `4K = 17,376` tok/s.
+- **Ledger & Crash Recovery (`omni.py`):** Atomic OS-locked `cost_log.json` with `fsync` + `os.replace()`, conservative reservations, confirmed pre-ID `400/401/403/404/413/422/429` reservation release, ambiguous timeout/408/5xx lock (blocks duplicate billing until reconciled), SDK auto-retries disabled (`attempts: 1`), and 1 shared correction limit per take.
+- **Honesty & Verification Boundary:** All offline code, payload serialization (`google-genai==3.11.1`), CV analysis, and FFmpeg assembly are locally testable without spending money. Live provider billing, exact billed image tokens, and model video fidelity remain unverified until an explicitly authorized live pilot is executed.
 
-```powershell
-python pipeline.py --run-id own --topic "How a bicycle freewheel works" --dry-run --approve-planning --max-usd 8
-python pipeline.py --run-id ref --ref-video "D:\input\my reference.mp4" --motion --approve-planning --allow-reference-upload --dry-run --max-usd 8
-python pipeline.py --resume own --draft --pilot shot_001 --approve-spend --max-usd 8
-python pipeline.py --resume ref --draft --pilot shot_001 --allow-reference-upload --approve-spend --max-usd 8
-```
-
---plan-only always works offline. --dry-run by itself performs no paid operations. With --approve-planning on a new run, it requests paid text direction and optional analysis of approved inputs. The video stage remains disabled. Use --resume with the same settings to recover a pending video interaction. To recover interrupted live planning before plan.json exists, repeat the exact original planning command and run ID. The ledger reuses the completed text outputs. If a text response fails validation, inspect the saved file and plan offline with the corrected script.
-
-## Review and release
-
-Inspect the sheets in review and play each draft with sound. Check the hook, action, cut placement, identity, direction, prop position, narrator, sound effects and final frame. Optional QA sends sample frames for semantic review. It cannot verify speech or continuous motion. Choose EDIT or REGEN once per take. Corrections invalidate the affected approvals. Repeat approval for each take. Review before continuing.
-
-```powershell
-python pipeline.py --resume ref --qa shot_001 --allow-reference-upload --approve-planning --max-usd 8
-python pipeline.py --resume ref --review "EDIT shot_001 soften the shadows" --approve-spend --max-usd 8
-python pipeline.py --resume ref --review "APPROVE shot_001"
-python pipeline.py --resume ref --draft --allow-reference-upload --approve-spend --max-usd 8
-python pipeline.py --resume ref --review "REGEN shot_002" --allow-reference-upload --approve-spend --max-usd 8
-python pipeline.py --resume ref --review "APPROVE shot_002"
-python pipeline.py --resume ref --final --pilot shot_001 --res 720p --fresh-render --allow-reference-upload --approve-spend --max-usd 8
-python pipeline.py --resume ref --approve-final shot_001
-python pipeline.py --resume ref --final --res 720p --fresh-render --allow-reference-upload --approve-spend --max-usd 8
-python pipeline.py --resume ref --assemble --res 720p
-```
-
-Replace ref with your run name. --extend shot_002 can replace --draft for a pending 3–10 second take after an approved standalone draft. The model continues the stored video and the editor retains the new tail. Approve every final individually before assembly. Use --res 1080p for both final rendering and assembly when desired. This CLI requires explicit --fresh-render because standalone draft upscaling was not confirmed for the Developer API. A fresh render can change the appearance and sound.
-
-Assembly preserves native sound, extracts native.mka and supports --narration voice.wav for replacement, --sfx-mix effects.mp3 for mixing and --captions timed.srt for burning captions. Copy-compatible clips use stream copy. Trimming, frame rate conversion, resizing or incompatible streams require normalization. Check commands.ps1, ffprobe.json, review.json and final_short.mp4. Review sheet measurements are inspection aids.
-
-## Spending and recovery
-
-Each request stores an estimate, reservation, request hash, settings, state, interaction ID when returned and provider usage in cost_log.json. Output-only prices use USD 12 per million video tokens. Input and text output use USD 1.50 and 9 per million. The current conservative reservation of USD 3.324288 per request uses 131072 input and 260640 output tokens priced at the highest output rate. It is a guard against uncertain usage, not the expected price. The local cap controls submissions and cannot guarantee an invoice total. Missing usage keeps the reservation. Estimates exclude taxes. The planning and QA examples are illustrative. Input estimates vary with media, text and retained history.
-
-The CLI blocks ambiguous submissions. Verify them against Google billing before any manual reconciliation. Avoid deleting ledger rows or changing run IDs to retry a possibly submitted request. The CLI disables SDK retries. The local lock serializes writes to each run.
-
-## API evidence and limits
-
-Checked 2026-12-18 against [Developer API guide](https://aistudio.google.com/docs/omni), [pricing](https://aistudio.google.com/docs/pricing) and [model limits](https://docs.cloud.google.com/gemini/platform/models/gemini/omni-1-2-flash). Python SDK 3.11.1 serialization is checked offline when installed. An isolated .sdk directory, when present, takes precedence. All live operations remain unverified on a billed account. The SDK accepts text and video response formats. Service acceptance of text-only planning, JSON adherence, media combinations, asynchronous delivery and edit behavior still needs a pilot. The adapter expects inline video and stops on an unexpected response. No fallback model is used.
-
-The earlier python -m zackdclose commands remain available for offline plans and historical 30 fps assemblies. Use pipeline.py for new runs. The earlier paid routes are disabled to enforce the budget gate. Keep the two run formats separate.
+Legacy `python -m zackdclose` remains available strictly for offline 30 fps plans/assemblies; paid legacy routes stay disabled to enforce `pipeline.py`'s budget gate.

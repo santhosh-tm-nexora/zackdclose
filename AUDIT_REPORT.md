@@ -32,7 +32,7 @@ Previously reviewed against Google documentation (`ai.google.dev/gemini-api/docs
 ## F. Budget, Billing & Approval Gates
 - `config.py` uses `Decimal` arithmetic (`cost()` and `money()`).
 - `omni.py:Session.call()` enforces `--plan-only`, `--dry-run`, `--approve-planning`, `--approve-spend`, `--allow-reference-upload`, and `--max-usd`, plus the `INR 20` planning cap (`PLANNING_INR`).
-- Conservative per-call reservation (`$3.324288` for video) is held until `usage` is reported.
+- Fresh video requests reserve estimated input and video output plus 25%. Requests with prior interaction history and uncapped QA reserve USD 3.324288. Planning uses its own token limits.
 
 ## G. Review, Corrections & Assembly
 - `MAX_CORRECTIONS = 1` per take (`EDIT` or `REGEN`) is enforced in `pipeline.py` and `state.json`.
@@ -42,7 +42,7 @@ Previously reviewed against Google documentation (`ai.google.dev/gemini-api/docs
 
 The initial unittest run passed 14 of 15 tests. The silent-clip mock omitted the shots timeline. Real mixed-clip testing exposed a second issue. Normalization used the last inspected clip’s audio flag for every clip. The assembler now uses each clip’s own flag and forces normalization when native audio is missing. The new regression test checks silence, retained sound and the final narrated export with real FFmpeg.
 
-Confirmed HTTP rejections before an ID now release their reservation. A 408 or ambiguous transport failure retains its reservation and blocks automatic resubmission. A failed request with an identical key still requires explicit reconciliation. No automatic retry is implied.
+Confirmed HTTP rejections before an ID now release their reservation. A 408 or ambiguous transport failure retains its reservation and blocks automatic resubmission. An explicit retry is allowed for confirmed rejections without a provider ID. A later accepted submission takes precedence on resume. No automatic retry is implied.
 
 - python -m unittest discover -s tests -v -b passed 16 of 16 in 56.605 seconds.
 - python -m pytest -q tests passed the same 16 tests in 55.93 seconds.

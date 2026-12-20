@@ -54,7 +54,8 @@ class PipelineTests(unittest.TestCase):
             self.call()
             self.call()
         self.client.interactions.create.assert_called_once()
-        self.assertGreater(Session(self.folder,self.args).committed(),3)
+        self.assertEqual(Session(self.folder,self.args).committed(),
+                         (D(518)*D("1.50")+3*1931*12)*D("1.25")/1_000_000)
 
     def test_failed(self):
         self.client.interactions.create.return_value = SimpleNamespace(id="abc",status="failed",usage=None)
